@@ -13,10 +13,12 @@
  * limitations under the License.
  */
 #include "kernel_test.h"
+#include <cmath>
 #include <gtest/gtest.h>
 #include <iostream>
 #include <nncase/kernels/stackvm/tensor_ops.h>
 #include <nncase/runtime/datatypes.h>
+#include <nncase/runtime/half.h>
 #include <nncase/runtime/runtime_tensor.h>
 #include <nncase/runtime/simple_types.h>
 #include <nncase/runtime/stackvm/opcode.h>
@@ -95,6 +97,44 @@ TEST_P(SoftmaxTest, Softmax) {
     // compare
     EXPECT_TRUE(result);
 }
+
+#if defined(__riscv_vector)
+TEST(Softmax, NormalizesSkewedHalfRows) {
+    // At VLEN=128 each row spans one full e16m8 vector and a tail.
+    constexpr size_t cols = 96;
+    nncase::half values[2 * cols];
+    for (auto &v : values)
+        v = nncase::half(-8.0f);
+    values[0] = values[2 * cols - 1] = nncase::half(0.0f);
+
+    auto input = hrt::create(dt_float16, {2, cols},
+                             gsl::as_writable_bytes(gsl::make_span(values)),
+                             true, hrt::pool_cpu_only)
+                     .unwrap_or_throw();
+    int64_t last[] = {-1};
+    auto axis =
+        hrt::create(dt_int64, {1}, gsl::as_writable_bytes(gsl::make_span(last)),
+                    true, hrt::pool_cpu_only)
+            .unwrap_or_throw();
+    auto output = hrt::create(dt_float16, {2, cols}, hrt::pool_cpu_only)
+                      .unwrap_or_throw();
+    kernels::stackvm::softmax(input.impl(), axis.impl(), output.impl())
+        .unwrap_or_throw();
+
+    auto map = hrt::map(output, map_read).unwrap_or_throw();
+    auto data = map.buffer().as_span<nncase::half>();
+    ASSERT_EQ(data.size(), 2 * cols);
+    const double peak = 1.0 / (1.0 + (cols - 1) * std::exp(-8.0));
+    for (size_t row = 0; row < 2; ++row) {
+        double sum = 0;
+        for (size_t col = 0; col < cols; ++col)
+            sum += static_cast<float>(data[row * cols + col]);
+        EXPECT_NEAR(sum, 1.0, 0.002);
+        const auto index = row == 0 ? 0 : 2 * cols - 1;
+        EXPECT_NEAR(static_cast<float>(data[index]), peak, 0.002);
+    }
+}
+#endif
 
 int main(int argc, char *argv[]) {
     READY_TEST_CASE_GENERATE()

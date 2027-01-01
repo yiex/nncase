@@ -853,8 +853,7 @@ result<void> optimized_safe_softmax(const __float16_t *input,
             // -----------------------------------------------------------
             // Pass 2: Exp & Global Sum
             // -----------------------------------------------------------
-            auto v_scalar_sum =
-                vfmv_s_f_f16m1(vundefined_f16m1(), (__float16_t)0.0f, 1);
+            auto v_scalar_sum = vfmv_s_f_f32m1(vundefined_f32m1(), 0.0f, 1);
 
             n = axis_dim;
             p = ptr_in_base;
@@ -871,8 +870,8 @@ result<void> optimized_safe_softmax(const __float16_t *input,
                     v_sum_acc = vfadd_vv_f16m8(v_sum_acc, v0, vl_max);
                     vse16_v_f16m8(pout, v0, vl_max);
                 }
-                v_scalar_sum = vfredusum_vs_f16m8_f16m1(v_scalar_sum, v_sum_acc,
-                                                        v_scalar_sum, vl_max);
+                v_scalar_sum = vfwredusum_vs_f16m8_f32m1(
+                    v_scalar_sum, v_sum_acc, v_scalar_sum, vl_max);
             }
             if (n > 0) {
                 size_t vl = vsetvl_e16m8(n);
@@ -882,15 +881,15 @@ result<void> optimized_safe_softmax(const __float16_t *input,
                     v0 = vfmul_vf_f16m8(v0, beta, vl);
                 v0 = safe_softmax_exp(v0, vl);
                 vse16_v_f16m8(pout, v0, vl);
-                v_scalar_sum = vfredusum_vs_f16m8_f16m1(v_scalar_sum, v0,
-                                                        v_scalar_sum, vl);
+                v_scalar_sum = vfwredusum_vs_f16m8_f32m1(v_scalar_sum, v0,
+                                                         v_scalar_sum, vl);
             }
-            auto sum_val = vfmv_f_s_f16m1_f16(v_scalar_sum);
+            auto sum_val = vfmv_f_s_f32m1_f32(v_scalar_sum);
 
             // -----------------------------------------------------------
             // Pass 3: Normalize
             // -----------------------------------------------------------
-            auto inv_sum = (__float16_t)1.0f / sum_val;
+            auto inv_sum = (__float16_t)(1.0f / sum_val);
 
             n = axis_dim;
             pout = ptr_out_base;
