@@ -295,9 +295,9 @@ _RVV_FLOAT32_EXP_OP_OPT(2)
 _RVV_FLOAT32_EXP_OP_OPT(4)
 _RVV_FLOAT32_EXP_OP_OPT(8)
 
-result<void> optimized_safe_softmax(const float *input, float *output,
-                                    gsl::span<const size_t> in_shape,
-                                    int32_t axis, float beta) noexcept {
+result<void> softmax_general(const float *input, float *output,
+                             gsl::span<const size_t> in_shape, int32_t axis,
+                             float beta) noexcept {
     size_t ndim = in_shape.size();
     size_t positive_axis = axis < 0 ? ndim + axis : axis;
     size_t axis_dim = in_shape[positive_axis];
@@ -505,6 +505,55 @@ result<void> optimized_safe_softmax(const float *input, float *output,
     }
 
     return ok();
+}
+
+static void softmax_short_rows(const float *input, float *output,
+                               size_t out_side, size_t vl,
+                               float beta) noexcept {
+    // Use the smallest group that holds the row and reduce only active lanes.
+    const auto low = vfmv_s_f_f32m1(vundefined_f32m1(),
+                                    -std::numeric_limits<float>::infinity(), 1);
+    const auto zero = vfmv_s_f_f32m1(vundefined_f32m1(), 0.0f, 1);
+    auto process_rows = [&](auto load) {
+        for (size_t i = 0; i < out_side; ++i) {
+            auto row = load(input + i * vl);
+            const auto peak = __riscv_vfmv_f(__riscv_vfredmax(row, low, vl));
+            row = __riscv_vfsub(row, peak, vl);
+            if (beta != 1.0f)
+                row = __riscv_vfmul(row, beta, vl);
+            const auto values = safe_softmax_exp(row, vl);
+            const auto sum =
+                __riscv_vfmv_f(__riscv_vfredusum(values, zero, vl));
+            const auto inv_sum = 1.0f / sum;
+            __riscv_vse32(output + i * vl, __riscv_vfmul(values, inv_sum, vl),
+                          vl);
+        }
+    };
+
+    if (vl <= vsetvlmax_e32m1())
+        process_rows([vl](const float *p) { return vle32_v_f32m1(p, vl); });
+    else if (vl <= vsetvlmax_e32m2())
+        process_rows([vl](const float *p) { return vle32_v_f32m2(p, vl); });
+    else if (vl <= vsetvlmax_e32m4())
+        process_rows([vl](const float *p) { return vle32_v_f32m4(p, vl); });
+    else
+        process_rows([vl](const float *p) { return vle32_v_f32m8(p, vl); });
+}
+
+result<void> optimized_safe_softmax(const float *input, float *output,
+                                    gsl::span<const size_t> in_shape,
+                                    int32_t axis, float beta) noexcept {
+    const auto rank = in_shape.size();
+    const auto n = rank ? in_shape[rank - 1] : 0;
+    if (n && (axis == -1 || (axis >= 0 && size_t(axis) == rank - 1)) &&
+        n <= vsetvlmax_e32m8()) {
+        size_t rows = 1;
+        for (size_t i = 0; i < rank - 1; ++i)
+            rows *= in_shape[i];
+        softmax_short_rows(input, output, rows, n, beta);
+        return ok();
+    }
+    return softmax_general(input, output, in_shape, axis, beta);
 }
 #endif
 

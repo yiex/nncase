@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 #include "kernel_test.h"
+#include <cmath>
 #include <gtest/gtest.h>
 #include <iostream>
 #include <nncase/kernels/stackvm/tensor_ops.h>
@@ -21,6 +22,7 @@
 #include <nncase/runtime/simple_types.h>
 #include <nncase/runtime/stackvm/opcode.h>
 #include <ortki/operators.h>
+#include <vector>
 
 using namespace nncase;
 using namespace nncase::runtime;
@@ -95,6 +97,39 @@ TEST_P(SoftmaxTest, Softmax) {
     // compare
     EXPECT_TRUE(result);
 }
+
+#if defined(__riscv_vector)
+TEST(Softmax, NormalizesShortFloatRows) {
+    int64_t last[] = {-1};
+    auto axis =
+        hrt::create(dt_int64, {1}, gsl::as_writable_bytes(gsl::make_span(last)),
+                    true, hrt::pool_cpu_only)
+            .unwrap_or_throw();
+
+    for (size_t n : {1,  3,  4,  5,  7,  8,   9,   15,  16,  17,  31,
+                     32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257}) {
+        SCOPED_TRACE(n);
+        std::vector<float> values(2 * n, -3.0f);
+        values.front() = values.back() = 0.0f;
+        auto input = hrt::create(dt_float32, {2, n},
+                                 gsl::as_writable_bytes(gsl::make_span(values)),
+                                 true, hrt::pool_cpu_only)
+                         .unwrap_or_throw();
+        auto output = hrt::create(dt_float32, {2, n}, hrt::pool_cpu_only)
+                          .unwrap_or_throw();
+        kernels::stackvm::softmax(input.impl(), axis.impl(), output.impl())
+            .unwrap_or_throw();
+
+        auto map = hrt::map(output, map_read).unwrap_or_throw();
+        auto data = map.buffer().as_span<float>();
+        ASSERT_EQ(data.size(), values.size());
+        const double scale = 1.0 / (1.0 + (n - 1) * std::exp(-3.0));
+        for (size_t i = 0; i < values.size(); ++i)
+            ASSERT_NEAR(data[i], std::exp(double(values[i])) * scale, 0.00001)
+                << i;
+    }
+}
+#endif
 
 int main(int argc, char *argv[]) {
     READY_TEST_CASE_GENERATE()
